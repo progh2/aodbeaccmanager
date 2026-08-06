@@ -1,9 +1,13 @@
-"""설정 로딩·저장 모듈 — 환경변수, .env, OS 키체인을 우선순위 순으로 사용."""
+"""설정 로딩·저장 모듈 — 환경변수 → OS 키체인 → 암호화 파일 순서로 사용."""
 
+import base64
+import hashlib
+import json
 import os
-from dataclasses import dataclass, field, fields, asdict
+import platform
+import socket
+from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any
 
 try:
     from dotenv import load_dotenv
@@ -17,7 +21,21 @@ try:
 except ImportError:
     _KEYRING_OK = False
 
+try:
+    from cryptography.fernet import Fernet
+    _CRYPTO_OK = True
+except ImportError:
+    _CRYPTO_OK = False
+
 _SERVICE_NAME = "WAM-workspace-adobe-manager"
+_CONFIG_FILE = Path.home() / ".config" / "wam" / "settings.enc"
+
+
+def _machine_key() -> bytes:
+    """머신 고유값에서 Fernet 키 파생 — cryptography 없이도 호출 가능."""
+    seed = f"{socket.gethostname()}:{platform.node()}:{os.getlogin()}"
+    digest = hashlib.sha256(seed.encode()).digest()
+    return base64.urlsafe_b64encode(digest)
 
 
 @dataclass
@@ -85,17 +103,62 @@ def load_config() -> AppConfig:
                 stored = keyring.get_password(_SERVICE_NAME, f.name)
                 if stored:
                     object.__setattr__(cfg, f.name, stored)
+    else:
+        file_data = _load_from_file()
+        for f in fields(cfg):
+            if not getattr(cfg, f.name) and f.name in file_data:
+                object.__setattr__(cfg, f.name, file_data[f.name])
 
     return cfg
 
 
 def save_config(cfg: AppConfig) -> None:
-    """설정을 OS 키체인에 저장."""
-    if not _KEYRING_OK:
-        raise RuntimeError(
-            "keyring 패키지가 설치되지 않았습니다: pip install keyring"
+    """keyring → 암호화 파일 순으로 설정 저장."""
+    if _KEYRING_OK:
+        for f in fields(cfg):
+            if f.name.startswith("_"):
+                continue
+            keyring.set_password(_SERVICE_NAME, f.name, getattr(cfg, f.name))
+        return
+
+    _save_to_file(cfg)
+
+
+def _save_to_file(cfg: AppConfig) -> None:
+    _CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    data = {
+        f.name: getattr(cfg, f.name)
+        for f in fields(cfg)
+        if not f.name.startswith("_")
+    }
+    raw = json.dumps(data).encode()
+
+    if _CRYPTO_OK:
+        token = Fernet(_machine_key()).encrypt(raw)
+        _CONFIG_FILE.write_bytes(token)
+    else:
+        # 최후 fallback: base64 인코딩 (경고 발행)
+        import warnings
+        warnings.warn(
+            "cryptography 패키지가 없어 설정을 약한 방식으로 저장합니다. "
+            "pip install cryptography 를 권장합니다.",
+            UserWarning,
+            stacklevel=3,
         )
-    for f in fields(cfg):
-        if f.name.startswith("_"):
-            continue
-        keyring.set_password(_SERVICE_NAME, f.name, getattr(cfg, f.name))
+        _CONFIG_FILE.write_bytes(base64.b64encode(raw))
+
+    _CONFIG_FILE.chmod(0o600)
+
+
+def _load_from_file() -> dict[str, str]:
+    if not _CONFIG_FILE.exists():
+        return {}
+    raw = _CONFIG_FILE.read_bytes()
+    try:
+        if _CRYPTO_OK:
+            data = json.loads(Fernet(_machine_key()).decrypt(raw))
+        else:
+            data = json.loads(base64.b64decode(raw))
+        return {k: v for k, v in data.items() if isinstance(v, str)}
+    except Exception:
+        return {}
