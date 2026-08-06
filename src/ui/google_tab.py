@@ -2,6 +2,7 @@
 
 import csv
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -13,6 +14,9 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QColor
+
+_EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
+_PW_SPECIAL = re.compile(r"[!@#$%^&*()_+\-=\[\]{};':\"\\|,.<>/?]")
 
 from config import AppConfig
 import google_admin as ga
@@ -74,6 +78,8 @@ class GoogleTab(QWidget):
         self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._table.setSortingEnabled(True)
+        self._table.horizontalHeader().setSectionsClickable(True)
         self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._context_menu)
         layout.addWidget(self._table)
@@ -381,15 +387,44 @@ class UserFormDialog(QDialog):
         self._ou.setText(user.org_unit_path)
 
     def _validate(self) -> None:
-        if not self._name.text().strip():
+        name = self._name.text().strip()
+        email = self._email.text().strip()
+        pw = self._password.text()
+
+        if not name:
             QMessageBox.warning(self, "입력 오류", "이름을 입력하세요.")
             return
-        if not self._email.text().strip():
+
+        if not email:
             QMessageBox.warning(self, "입력 오류", "이메일을 입력하세요.")
             return
-        if self._user is None and not self._password.text():
-            QMessageBox.warning(self, "입력 오류", "비밀번호를 입력하세요.")
+        if not _EMAIL_RE.match(email):
+            QMessageBox.warning(self, "입력 오류", f"유효하지 않은 이메일 형식입니다:\n{email}")
             return
+        domain = self._cfg.google_domain
+        if domain and not email.lower().endswith(f"@{domain.lower()}"):
+            QMessageBox.warning(
+                self, "도메인 불일치",
+                f"이메일이 학교 도메인(@{domain})과 다릅니다.\n계속 진행하려면 OK를 누르세요.",
+            )
+            # 경고만 표시, 중단하지 않음
+
+        if self._user is None:
+            if not pw:
+                QMessageBox.warning(self, "입력 오류", "비밀번호를 입력하세요.")
+                return
+            errors = []
+            if len(pw) < 8:
+                errors.append("• 8자 이상")
+            if not _PW_SPECIAL.search(pw):
+                errors.append("• 특수문자 포함 (!@#$% 등)")
+            if errors:
+                QMessageBox.warning(
+                    self, "비밀번호 오류",
+                    "비밀번호가 조건을 충족하지 않습니다:\n" + "\n".join(errors),
+                )
+                return
+
         self.accept()
 
     def get_data(self) -> dict[str, str]:
