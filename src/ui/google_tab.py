@@ -29,6 +29,8 @@ _COLS = ["이름", "이메일", "조직 단위", "최근 로그인", "상태"]
 
 
 class GoogleTab(QWidget):
+    sync_to_adobe = Signal(list)  # list[ga.GoogleUser]
+
     def __init__(self, cfg: AppConfig, parent=None):
         super().__init__(parent)
         self._cfg = cfg
@@ -64,11 +66,14 @@ class GoogleTab(QWidget):
         delete_btn.clicked.connect(self._delete_users)
         ou_btn = QPushButton("OU 이동")
         ou_btn.clicked.connect(self._move_ou)
+        adobe_sync_btn = QPushButton("→ Adobe 등록")
+        adobe_sync_btn.setToolTip("선택한 계정을 Adobe Creative Cloud에 일괄 등록")
+        adobe_sync_btn.clicked.connect(self._sync_to_adobe)
         csv_import_btn = QPushButton("CSV 가져오기")
         csv_import_btn.clicked.connect(self._import_csv)
         csv_export_btn = QPushButton("CSV 내보내기")
         csv_export_btn.clicked.connect(self._export_csv)
-        for btn in (create_btn, edit_btn, delete_btn, ou_btn, csv_import_btn, csv_export_btn):
+        for btn in (create_btn, edit_btn, delete_btn, ou_btn, adobe_sync_btn, csv_import_btn, csv_export_btn):
             toolbar.addWidget(btn)
         toolbar.addStretch()
         self._status_label = QLabel("준비")
@@ -214,6 +219,20 @@ class GoogleTab(QWidget):
         w.error.connect(self._on_error)
         w.start()
         self._worker = w
+
+    # ── Adobe 연동 ────────────────────────────────────────────────
+    def _sync_to_adobe(self) -> None:
+        users = [u for u in self._users if u.primary_email in set(self._selected_emails())]
+        if not users:
+            QMessageBox.information(self, "선택 없음", "Adobe에 등록할 계정을 먼저 선택하세요.")
+            return
+        reply = QMessageBox.question(
+            self, "Adobe 연동 등록",
+            f"선택한 {len(users)}명을 Adobe Creative Cloud에 등록하시겠습니까?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self.sync_to_adobe.emit(users)
 
     # ── OU 이동 ───────────────────────────────────────────────────
     def _move_ou(self) -> None:

@@ -66,6 +66,14 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(self._adobe_tab, "Adobe Creative Cloud")
         self.setCentralWidget(self._tabs)
 
+        # Google → Adobe 연동 신호 연결
+        self._google_tab.sync_to_adobe.connect(self._on_sync_to_adobe)
+
+    def _on_sync_to_adobe(self, users: list) -> None:
+        """Google 탭에서 선택한 사용자를 Adobe 탭으로 전달해 일괄 등록."""
+        self._tabs.setCurrentWidget(self._adobe_tab)
+        self._adobe_tab.bulk_add_from_google(users)
+
     # ── 설정 ──────────────────────────────────────────────────────
     def _open_settings(self) -> None:
         dlg = SettingsDialog(self._cfg, parent=self)

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
     QPushButton, QLineEdit, QLabel, QHeaderView, QMessageBox,
     QDialog, QFormLayout, QDialogButtonBox, QGroupBox, QProgressBar,
-    QAbstractItemView, QSplitter, QListWidget, QFileDialog,
+    QAbstractItemView, QSplitter, QListWidget, QFileDialog, QProgressDialog,
 )
 from PySide6.QtCore import Qt
 
@@ -165,6 +165,71 @@ class AdobeTab(QWidget):
                 item = QTableWidgetItem(text)
                 item.setData(Qt.ItemDataRole.UserRole, u.email)
                 self._table.setItem(row, col, item)
+
+    # ── Google → Adobe 연동 일괄 등록 ────────────────────────────
+    def bulk_add_from_google(self, google_users: list) -> None:
+        """google_tab.GoogleUser 목록을 받아 Adobe에 Federated ID로 일괄 등록."""
+        if not self._cfg.is_adobe_ready():
+            QMessageBox.warning(self, "설정 필요", "Adobe API 설정을 먼저 완료하세요.")
+            return
+
+        session = self._get_session()
+        self._set_status(f"{len(google_users)}명 Adobe 등록 중…")
+
+        progress_dlg = QProgressDialog(
+            "Adobe 등록 중…", "취소", 0, len(google_users), self
+        )
+        progress_dlg.setWindowTitle("Google → Adobe 연동")
+        progress_dlg.setMinimumDuration(0)
+        progress_dlg.setValue(0)
+
+        results: list[dict] = []
+        cancelled = [False]
+
+        def _process_one(i: int, gu) -> None:
+            if cancelled[0]:
+                return
+            progress_dlg.setValue(i + 1)
+            progress_dlg.setLabelText(f"등록 중: {gu.primary_email}")
+            name = gu.full_name.strip()
+            last = name[0] if len(name) >= 2 else name
+            first = name[1:] if len(name) >= 2 else "-"
+            status = au.add_user(
+                self._cfg, session,
+                email=gu.primary_email,
+                first_name=first,
+                last_name=last,
+            )
+            results.append({"email": gu.primary_email, "status": status})
+
+        def _bulk():
+            for i, gu in enumerate(google_users):
+                if cancelled[0]:
+                    break
+                _process_one(i, gu)
+            return results
+
+        from ui.workers import Worker as _W
+        w = _W(_bulk)
+        w.finished.connect(lambda r: (
+            progress_dlg.close(),
+            self._on_bulk_sync_done(r),
+        ))
+        w.error.connect(self._on_error)
+        progress_dlg.canceled.connect(lambda: cancelled.__setitem__(0, True))
+        w.start()
+        self._worker = w
+        progress_dlg.exec()
+
+    def _on_bulk_sync_done(self, results: list[dict]) -> None:
+        ok = sum(1 for r in results if r["status"] == "created")
+        skip = sum(1 for r in results if r["status"] == "skipped")
+        fail = sum(1 for r in results if r["status"] == "failed")
+        QMessageBox.information(
+            self, "연동 완료",
+            f"Adobe 등록 완료\n생성: {ok}  건너뜀: {skip}  실패: {fail}",
+        )
+        self._load_all()
 
     # ── 사용자 추가 ───────────────────────────────────────────────
     def _add_user(self) -> None:
