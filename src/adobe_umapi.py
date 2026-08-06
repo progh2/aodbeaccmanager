@@ -37,6 +37,10 @@ class LicenseInfo:
 
 
 class AdobeSession:
+    """Adobe IMS 액세스 토큰 관리 — 만료 60초 전 자동 갱신."""
+
+    _RETRY_STATUSES = {401, 403}
+
     def __init__(self, cfg: AppConfig) -> None:
         self._cfg = cfg
         self._token: str | None = None
@@ -48,7 +52,13 @@ class AdobeSession:
         self._refresh()
         return self._token  # type: ignore[return-value]
 
+    def invalidate(self) -> None:
+        """강제 토큰 무효화 — 401 수신 시 호출."""
+        self._token = None
+        self._expires_at = 0.0
+
     def _refresh(self) -> None:
+        logger.debug("Adobe IMS 토큰 갱신 중…")
         resp = requests.post(
             IMS_TOKEN_URL,
             data={
@@ -63,6 +73,7 @@ class AdobeSession:
         data = resp.json()
         self._token = data["access_token"]
         self._expires_at = time.time() + data.get("expires_in", 3600)
+        logger.debug("Adobe 토큰 갱신 완료, 유효 %ds", data.get("expires_in", 3600))
 
     def headers(self) -> dict[str, str]:
         return {
@@ -71,18 +82,28 @@ class AdobeSession:
             "Content-Type": "application/json",
         }
 
+    def get(self, url: str, **kwargs) -> requests.Response:
+        """토큰 만료(401) 시 1회 자동 갱신 후 재시도."""
+        resp = requests.get(url, headers=self.headers(), **kwargs)
+        if resp.status_code == 401:
+            self.invalidate()
+            resp = requests.get(url, headers=self.headers(), **kwargs)
+        return resp
+
+    def post(self, url: str, **kwargs) -> requests.Response:
+        resp = requests.post(url, headers=self.headers(), **kwargs)
+        if resp.status_code == 401:
+            self.invalidate()
+            resp = requests.post(url, headers=self.headers(), **kwargs)
+        return resp
+
 
 def list_users(cfg: AppConfig, session: AdobeSession) -> list[AdobeUser]:
     users: list[AdobeUser] = []
     page = 0
     while True:
         url = f"{UMAPI_BASE}/{cfg.adobe_org_id}/users"
-        resp = requests.get(
-            url,
-            headers=session.headers(),
-            params={"page": page},
-            timeout=30,
-        )
+        resp = session.get(url, params={"page": page}, timeout=30)
         resp.raise_for_status()
         data = resp.json()
         for u in data.get("users", []):
@@ -108,7 +129,7 @@ def list_users(cfg: AppConfig, session: AdobeSession) -> list[AdobeUser]:
 
 def get_license_info(cfg: AppConfig, session: AdobeSession) -> list[LicenseInfo]:
     url = f"{UMAPI_BASE}/{cfg.adobe_org_id}/products"
-    resp = requests.get(url, headers=session.headers(), timeout=30)
+    resp = session.get(url, timeout=30)
     resp.raise_for_status()
     result: list[LicenseInfo] = []
     for p in resp.json().get("products", []):
@@ -129,7 +150,7 @@ def _action(
     payload: list[dict],
 ) -> None:
     url = f"{UMAPI_BASE}/action/{cfg.adobe_org_id}"
-    resp = requests.post(url, json=payload, headers=session.headers(), timeout=30)
+    resp = session.post(url, json=payload, timeout=30)
     resp.raise_for_status()
     errors = resp.json().get("errors", [])
     if errors:
