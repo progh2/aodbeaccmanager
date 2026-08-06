@@ -14,6 +14,7 @@ from config import AppConfig, load_config
 from ui.google_tab import GoogleTab
 from ui.adobe_tab import AdobeTab
 from ui.settings_dialog import SettingsDialog
+from ui.theme import apply_theme, is_system_dark
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,13 @@ class MainWindow(QMainWindow):
         settings_action.setShortcut("Ctrl+,")
         settings_action.triggered.connect(self._open_settings)
         edit_menu.addAction(settings_action)
+
+        # 보기
+        view_menu = menu_bar.addMenu("보기")
+        self._dark_action = QAction("다크 모드", self, checkable=True)
+        self._dark_action.setChecked(is_system_dark())
+        self._dark_action.triggered.connect(self._toggle_theme)
+        view_menu.addAction(self._dark_action)
 
         # 도움말
         help_menu = menu_bar.addMenu("도움말")
@@ -98,6 +106,10 @@ class MainWindow(QMainWindow):
             )
         else:
             self._status.showMessage("API 연결 준비 완료")
+
+    def _toggle_theme(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        apply_theme(QApplication.instance(), self._dark_action.isChecked())
 
     # ── 정보 ──────────────────────────────────────────────────────
     def _show_about(self) -> None:

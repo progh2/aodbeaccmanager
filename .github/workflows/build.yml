@@ -54,6 +54,11 @@ jobs:
           pyinstaller ${{ matrix.pyinstaller_args }} \
             --name WAM \
             --add-data "src:src" \
+            --hidden-import "google.auth.transport.requests" \
+            --hidden-import "google.oauth2.service_account" \
+            --hidden-import "googleapiclient.discovery" \
+            --hidden-import "keyring.backends" \
+            --hidden-import "cryptography.fernet" \
             src/main.py
 
       - name: 바이너리 이름 정규화 (Windows)

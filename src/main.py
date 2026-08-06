@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import Qt
 
 from ui.main_window import MainWindow
+from ui.theme import apply_theme, is_system_dark
 
 logging.basicConfig(
     level=logging.INFO,
@@ -31,6 +32,7 @@ def main() -> None:
     # 고해상도 디스플레이 대응
     app.setAttribute(Qt.ApplicationAttribute.AA_UseHighDpiPixmaps)
 
+    apply_theme(app, is_system_dark())
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
