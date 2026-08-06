@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QPushButton, QLineEdit, QLabel, QHeaderView, QMessageBox,
     QDialog, QFormLayout, QDialogButtonBox, QGroupBox, QProgressBar,
     QAbstractItemView, QSplitter, QListWidget, QFileDialog, QProgressDialog,
+    QComboBox,
 )
 from PySide6.QtCore import Qt
 
@@ -82,12 +83,26 @@ class AdobeTab(QWidget):
         toolbar.addWidget(self._status_label)
         layout.addLayout(toolbar)
 
-        # 검색
+        # 검색 + 필터
         search_row = QHBoxLayout()
         self._search = QLineEdit()
         self._search.setPlaceholderText("이메일 또는 이름 검색…")
-        self._search.textChanged.connect(self._on_search)
+        self._search.textChanged.connect(self._apply_filters)
         search_row.addWidget(self._search)
+
+        search_row.addWidget(QLabel("프로필:"))
+        self._profile_filter = QComboBox()
+        self._profile_filter.addItem("전체")
+        self._profile_filter.setMinimumWidth(160)
+        self._profile_filter.currentTextChanged.connect(self._apply_filters)
+        search_row.addWidget(self._profile_filter)
+
+        search_row.addWidget(QLabel("상태:"))
+        self._status_filter = QComboBox()
+        self._status_filter.addItems(["전체", "active", "inactive"])
+        self._status_filter.currentTextChanged.connect(self._apply_filters)
+        search_row.addWidget(self._status_filter)
+
         layout.addLayout(search_row)
 
         # 사용자 테이블
@@ -122,16 +137,39 @@ class AdobeTab(QWidget):
         self._users = users
         self._licenses = licenses
         self._populate_license_table(licenses)
-        self._populate_user_table(users)
+        self._refresh_profile_filter(licenses)
+        self._apply_filters()
         self._set_status(f"사용자 {len(users)}명")
 
-    def _on_search(self) -> None:
+    def _refresh_profile_filter(self, licenses: list[au.LicenseInfo]) -> None:
+        current = self._profile_filter.currentText()
+        self._profile_filter.blockSignals(True)
+        self._profile_filter.clear()
+        self._profile_filter.addItem("전체")
+        for lic in licenses:
+            self._profile_filter.addItem(lic.product_name)
+        idx = self._profile_filter.findText(current)
+        self._profile_filter.setCurrentIndex(max(0, idx))
+        self._profile_filter.blockSignals(False)
+
+    def _apply_filters(self) -> None:
         q = self._search.text().strip().lower()
-        filtered = [
-            u for u in self._users
-            if q in u.email.lower() or q in (u.first_name + u.last_name).lower()
-        ] if q else self._users
+        profile = self._profile_filter.currentText()
+        status = self._status_filter.currentText()
+
+        filtered = self._users
+        if q:
+            filtered = [
+                u for u in filtered
+                if q in u.email.lower() or q in (u.first_name + u.last_name).lower()
+            ]
+        if profile and profile != "전체":
+            filtered = [u for u in filtered if profile in u.product_profiles]
+        if status and status != "전체":
+            filtered = [u for u in filtered if u.status.lower() == status.lower()]
+
         self._populate_user_table(filtered)
+        self._set_status(f"표시: {len(filtered)} / 전체: {len(self._users)}명")
 
     def _populate_license_table(self, licenses: list[au.LicenseInfo]) -> None:
         self._lic_overview.update_licenses(licenses)
