@@ -4,5 +4,6 @@ google-auth>=2.23.0
 google-auth-httplib2>=0.2.0
 requests>=2.31.0
 keyring>=24.3.0
+cryptography>=42.0.0
 python-dotenv>=1.0.0
 pyinstaller>=6.3.0
