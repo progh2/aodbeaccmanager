@@ -1,0 +1,373 @@
+"""Adobe Creative Cloud 관리 탭."""
+
+import csv
+import logging
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
+    QPushButton, QLineEdit, QLabel, QHeaderView, QMessageBox,
+    QDialog, QFormLayout, QDialogButtonBox, QGroupBox, QProgressBar,
+    QAbstractItemView, QSplitter, QListWidget, QFileDialog,
+)
+from PySide6.QtCore import Qt
+
+from config import AppConfig
+import adobe_umapi as au
+from ui.workers import Worker
+
+logger = logging.getLogger(__name__)
+
+_USER_COLS = ["이메일", "이름", "ID 유형", "상태", "제품 프로필"]
+_LIC_COLS = ["제품 프로필", "총 시트", "사용 중", "잔여"]
+
+
+class AdobeTab(QWidget):
+    def __init__(self, cfg: AppConfig, parent=None):
+        super().__init__(parent)
+        self._cfg = cfg
+        self._session: au.AdobeSession | None = None
+        self._users: list[au.AdobeUser] = []
+        self._licenses: list[au.LicenseInfo] = []
+        self._worker: Worker | None = None
+        self._build_ui()
+
+    def set_config(self, cfg: AppConfig) -> None:
+        self._cfg = cfg
+        self._session = None  # 토큰 재취득
+
+    def _get_session(self) -> au.AdobeSession:
+        if self._session is None:
+            self._session = au.AdobeSession(self._cfg)
+        return self._session
+
+    # ── UI 구성 ──────────────────────────────────────────────────
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+
+        # 라이선스 현황 영역
+        lic_group = QGroupBox("라이선스 현황")
+        lic_layout = QVBoxLayout(lic_group)
+        self._lic_table = QTableWidget(0, len(_LIC_COLS))
+        self._lic_table.setHorizontalHeaderLabels(_LIC_COLS)
+        self._lic_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self._lic_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._lic_table.setMaximumHeight(150)
+        lic_layout.addWidget(self._lic_table)
+        layout.addWidget(lic_group)
+
+        # 툴바
+        toolbar = QHBoxLayout()
+        refresh_btn = QPushButton("새로고침")
+        refresh_btn.clicked.connect(self._load_all)
+        add_btn = QPushButton("사용자 추가")
+        add_btn.clicked.connect(self._add_user)
+        edit_lic_btn = QPushButton("라이선스 수정")
+        edit_lic_btn.clicked.connect(self._edit_license)
+        remove_btn = QPushButton("사용자 제거")
+        remove_btn.clicked.connect(self._remove_users)
+        csv_export_btn = QPushButton("CSV 내보내기")
+        csv_export_btn.clicked.connect(self._export_csv)
+        for btn in (refresh_btn, add_btn, edit_lic_btn, remove_btn, csv_export_btn):
+            toolbar.addWidget(btn)
+        toolbar.addStretch()
+        self._status_label = QLabel("준비")
+        toolbar.addWidget(self._status_label)
+        layout.addLayout(toolbar)
+
+        # 검색
+        search_row = QHBoxLayout()
+        self._search = QLineEdit()
+        self._search.setPlaceholderText("이메일 또는 이름 검색…")
+        self._search.textChanged.connect(self._on_search)
+        search_row.addWidget(self._search)
+        layout.addLayout(search_row)
+
+        # 사용자 테이블
+        self._table = QTableWidget(0, len(_USER_COLS))
+        self._table.setHorizontalHeaderLabels(_USER_COLS)
+        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        layout.addWidget(self._table)
+
+    # ── 데이터 로딩 ──────────────────────────────────────────────
+    def _load_all(self) -> None:
+        if not self._cfg.is_adobe_ready():
+            QMessageBox.warning(self, "설정 필요", "Adobe API 설정을 먼저 완료하세요.\n메뉴 → 환경설정")
+            return
+        self._set_status("데이터 로딩 중…")
+        session = self._get_session()
+
+        def _fetch():
+            users = au.list_users(self._cfg, session)
+            licenses = au.get_license_info(self._cfg, session)
+            return users, licenses
+
+        w = Worker(_fetch)
+        w.finished.connect(self._on_all_loaded)
+        w.error.connect(self._on_error)
+        w.start()
+        self._worker = w
+
+    def _on_all_loaded(self, data: tuple) -> None:
+        users, licenses = data
+        self._users = users
+        self._licenses = licenses
+        self._populate_license_table(licenses)
+        self._populate_user_table(users)
+        self._set_status(f"사용자 {len(users)}명")
+
+    def _on_search(self) -> None:
+        q = self._search.text().strip().lower()
+        filtered = [
+            u for u in self._users
+            if q in u.email.lower() or q in (u.first_name + u.last_name).lower()
+        ] if q else self._users
+        self._populate_user_table(filtered)
+
+    def _populate_license_table(self, licenses: list[au.LicenseInfo]) -> None:
+        self._lic_table.setRowCount(0)
+        for lic in licenses:
+            row = self._lic_table.rowCount()
+            self._lic_table.insertRow(row)
+            used_ratio = lic.assigned / lic.total if lic.total else 0
+            color = "#c0392b" if used_ratio >= 0.9 else "#27ae60"
+            items = [lic.product_name, str(lic.total), str(lic.assigned), str(lic.available)]
+            for col, text in enumerate(items):
+                item = QTableWidgetItem(text)
+                if col == 3 and lic.available == 0:
+                    item.setForeground(Qt.GlobalColor.red)
+                self._lic_table.setItem(row, col, item)
+
+    def _populate_user_table(self, users: list[au.AdobeUser]) -> None:
+        self._table.setRowCount(0)
+        for u in users:
+            row = self._table.rowCount()
+            self._table.insertRow(row)
+            items = [
+                u.email,
+                f"{u.last_name}{u.first_name}",
+                u.identity_type,
+                u.status,
+                ", ".join(u.product_profiles),
+            ]
+            for col, text in enumerate(items):
+                item = QTableWidgetItem(text)
+                item.setData(Qt.ItemDataRole.UserRole, u.email)
+                self._table.setItem(row, col, item)
+
+    # ── 사용자 추가 ───────────────────────────────────────────────
+    def _add_user(self) -> None:
+        dlg = AdobeUserFormDialog(self._cfg, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        data = dlg.get_data()
+        session = self._get_session()
+        self._set_status("사용자 추가 중…")
+
+        def _add():
+            return au.add_user(
+                self._cfg, session,
+                email=data["email"],
+                first_name=data["first_name"],
+                last_name=data["last_name"],
+                product_profile=data["profile"] or None,
+            )
+
+        w = Worker(_add)
+        w.finished.connect(lambda r: (
+            QMessageBox.information(
+                self, "결과",
+                {"created": "추가 완료", "skipped": "이미 존재", "failed": "추가 실패"}.get(r, r)
+            ),
+            self._load_all(),
+        ))
+        w.error.connect(self._on_error)
+        w.start()
+        self._worker = w
+
+    # ── 라이선스 수정 ─────────────────────────────────────────────
+    def _edit_license(self) -> None:
+        email = self._selected_email()
+        if not email:
+            return
+        user = next((u for u in self._users if u.email == email), None)
+        dlg = LicenseEditDialog(
+            current_profiles=user.product_profiles if user else [],
+            available_profiles=[lic.product_name for lic in self._licenses],
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        add, remove = dlg.get_changes()
+        session = self._get_session()
+
+        def _update():
+            return au.update_license(self._cfg, session, email, add_profiles=add, remove_profiles=remove)
+
+        w = Worker(_update)
+        w.finished.connect(lambda ok: (
+            QMessageBox.information(self, "결과", "수정 완료" if ok else "수정 실패"),
+            self._load_all(),
+        ))
+        w.error.connect(self._on_error)
+        w.start()
+        self._worker = w
+
+    # ── 사용자 제거 ───────────────────────────────────────────────
+    def _remove_users(self) -> None:
+        emails = self._selected_emails()
+        if not emails:
+            return
+        reply = QMessageBox.question(
+            self, "제거 확인",
+            f"선택한 {len(emails)}명을 Adobe 조직에서 제거하시겠습니까?\n계정은 삭제되지 않습니다.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        session = self._get_session()
+        self._set_status(f"{len(emails)}명 제거 중…")
+
+        def _remove():
+            return {e: au.remove_user(self._cfg, session, e) for e in emails}
+
+        w = Worker(_remove)
+        w.finished.connect(lambda _: (self._set_status("제거 완료"), self._load_all()))
+        w.error.connect(self._on_error)
+        w.start()
+        self._worker = w
+
+    # ── CSV 내보내기 ──────────────────────────────────────────────
+    def _export_csv(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "CSV 저장", f"adobe_users_{datetime.now():%Y%m%d}.csv", "CSV (*.csv)"
+        )
+        if not path:
+            return
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.writer(f)
+            writer.writerow(["이메일", "이름", "ID유형", "상태", "프로필"])
+            for u in self._users:
+                writer.writerow([
+                    u.email, f"{u.last_name}{u.first_name}",
+                    u.identity_type, u.status, "; ".join(u.product_profiles),
+                ])
+        QMessageBox.information(self, "내보내기 완료", f"저장: {path}")
+
+    # ── 유틸 ──────────────────────────────────────────────────────
+    def _selected_email(self) -> str | None:
+        rows = self._table.selectedItems()
+        if not rows:
+            QMessageBox.information(self, "선택 없음", "사용자를 먼저 선택하세요.")
+            return None
+        return rows[0].data(Qt.ItemDataRole.UserRole)
+
+    def _selected_emails(self) -> list[str]:
+        seen: set[str] = set()
+        result: list[str] = []
+        for item in self._table.selectedItems():
+            email = item.data(Qt.ItemDataRole.UserRole)
+            if email and email not in seen:
+                seen.add(email)
+                result.append(email)
+        return result
+
+    def _set_status(self, msg: str) -> None:
+        self._status_label.setText(msg)
+
+    def _on_error(self, msg: str) -> None:
+        self._set_status("오류 발생")
+        QMessageBox.critical(self, "API 오류", msg)
+
+
+class AdobeUserFormDialog(QDialog):
+    def __init__(self, cfg: AppConfig, parent=None):
+        super().__init__(parent)
+        self._cfg = cfg
+        self.setWindowTitle("Adobe 사용자 추가")
+        self.resize(380, 260)
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+
+        self._email = QLineEdit()
+        self._email.setPlaceholderText(f"hong@{self._cfg.google_domain}")
+        form.addRow("이메일:", self._email)
+
+        self._last_name = QLineEdit()
+        self._last_name.setPlaceholderText("홍")
+        form.addRow("성:", self._last_name)
+
+        self._first_name = QLineEdit()
+        self._first_name.setPlaceholderText("길동")
+        form.addRow("이름:", self._first_name)
+
+        self._profile = QLineEdit()
+        self._profile.setPlaceholderText(self._cfg.adobe_product_profile)
+        form.addRow("제품 프로필:", self._profile)
+
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._validate)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _validate(self) -> None:
+        if not self._email.text().strip():
+            QMessageBox.warning(self, "입력 오류", "이메일을 입력하세요.")
+            return
+        self.accept()
+
+    def get_data(self) -> dict[str, str]:
+        return {
+            "email": self._email.text().strip(),
+            "last_name": self._last_name.text().strip(),
+            "first_name": self._first_name.text().strip(),
+            "profile": self._profile.text().strip(),
+        }
+
+
+class LicenseEditDialog(QDialog):
+    def __init__(self, current_profiles: list[str], available_profiles: list[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("라이선스 수정")
+        self.resize(380, 300)
+        self._current = set(current_profiles)
+        self._available = available_profiles
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+
+        layout.addWidget(QLabel("추가할 제품 프로필 (체크):"))
+        self._add_list = QListWidget()
+        self._add_list.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
+        for p in self._available:
+            self._add_list.addItem(p)
+        layout.addWidget(self._add_list)
+
+        layout.addWidget(QLabel("제거할 제품 프로필 (체크):"))
+        self._remove_list = QListWidget()
+        self._remove_list.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
+        for p in self._current:
+            self._remove_list.addItem(p)
+        layout.addWidget(self._remove_list)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def get_changes(self) -> tuple[list[str], list[str]]:
+        add = [item.text() for item in self._add_list.selectedItems()]
+        remove = [item.text() for item in self._remove_list.selectedItems()]
+        return add, remove

@@ -1,0 +1,104 @@
+"""메인 윈도우."""
+
+import logging
+import sys
+
+from PySide6.QtWidgets import (
+    QMainWindow, QTabWidget, QStatusBar, QMenuBar, QMenu,
+    QMessageBox, QApplication,
+)
+from PySide6.QtGui import QAction
+from PySide6.QtCore import Qt
+
+from config import AppConfig, load_config
+from ui.google_tab import GoogleTab
+from ui.adobe_tab import AdobeTab
+from ui.settings_dialog import SettingsDialog
+
+logger = logging.getLogger(__name__)
+
+APP_NAME = "Workspace & Adobe Manager"
+APP_VERSION = "0.1.0"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self._cfg = load_config()
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
+        self.resize(1100, 700)
+        self._build_menu()
+        self._build_central()
+        self._status = QStatusBar()
+        self.setStatusBar(self._status)
+        self._check_config()
+
+    # ── 메뉴 ──────────────────────────────────────────────────────
+    def _build_menu(self) -> None:
+        menu_bar = self.menuBar()
+
+        # 파일
+        file_menu = menu_bar.addMenu("파일")
+        quit_action = QAction("종료", self)
+        quit_action.setShortcut("Ctrl+Q")
+        quit_action.triggered.connect(QApplication.quit)
+        file_menu.addAction(quit_action)
+
+        # 편집
+        edit_menu = menu_bar.addMenu("편집")
+        settings_action = QAction("환경설정…", self)
+        settings_action.setShortcut("Ctrl+,")
+        settings_action.triggered.connect(self._open_settings)
+        edit_menu.addAction(settings_action)
+
+        # 도움말
+        help_menu = menu_bar.addMenu("도움말")
+        about_action = QAction("정보", self)
+        about_action.triggered.connect(self._show_about)
+        help_menu.addAction(about_action)
+
+    # ── 중앙 위젯 ────────────────────────────────────────────────
+    def _build_central(self) -> None:
+        self._tabs = QTabWidget()
+        self._google_tab = GoogleTab(self._cfg)
+        self._adobe_tab = AdobeTab(self._cfg)
+        self._tabs.addTab(self._google_tab, "Google Workspace")
+        self._tabs.addTab(self._adobe_tab, "Adobe Creative Cloud")
+        self.setCentralWidget(self._tabs)
+
+    # ── 설정 ──────────────────────────────────────────────────────
+    def _open_settings(self) -> None:
+        dlg = SettingsDialog(self._cfg, parent=self)
+        if dlg.exec():
+            self._cfg = dlg.get_config()
+            self._google_tab.set_config(self._cfg)
+            self._adobe_tab.set_config(self._cfg)
+            self._check_config()
+
+    def _check_config(self) -> None:
+        google_ok = self._cfg.is_google_ready()
+        adobe_ok = self._cfg.is_adobe_ready()
+        parts = []
+        if not google_ok:
+            parts.append("Google 미설정")
+        if not adobe_ok:
+            parts.append("Adobe 미설정")
+
+        if parts:
+            self._status.showMessage(
+                f"⚠ {' / '.join(parts)}  —  메뉴 → 환경설정에서 API 키를 입력하세요."
+            )
+        else:
+            self._status.showMessage("API 연결 준비 완료")
+
+    # ── 정보 ──────────────────────────────────────────────────────
+    def _show_about(self) -> None:
+        QMessageBox.about(
+            self,
+            f"{APP_NAME} 정보",
+            f"<b>{APP_NAME}</b> v{APP_VERSION}<br><br>"
+            "Google Workspace + Adobe Creative Cloud 통합 관리 도구<br><br>"
+            "MIT License<br>"
+            "<a href='https://github.com/progh2/aodbeaccmanager'>"
+            "github.com/progh2/aodbeaccmanager</a>",
+        )
