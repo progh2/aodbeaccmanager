@@ -2,24 +2,28 @@
 
 import logging
 import sys
+from pathlib import Path
 
 from PySide6.QtWidgets import (
     QMainWindow, QTabWidget, QStatusBar, QMenuBar, QMenu,
     QMessageBox, QApplication,
 )
-from PySide6.QtGui import QAction
-from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QKeySequence, QIcon
+from PySide6.QtCore import Qt, QSize
 
 from config import AppConfig, load_config
 from ui.google_tab import GoogleTab
 from ui.adobe_tab import AdobeTab
 from ui.settings_dialog import SettingsDialog
 from ui.theme import apply_theme, is_system_dark
+from ui.log_viewer import LogViewer
 
 logger = logging.getLogger(__name__)
 
 APP_NAME = "Workspace & Adobe Manager"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
+
+_ICON_PATH = Path(__file__).parent.parent.parent / "resources" / "icon.svg"
 
 
 class MainWindow(QMainWindow):
@@ -28,8 +32,11 @@ class MainWindow(QMainWindow):
         self._cfg = load_config()
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.resize(1100, 700)
+        if _ICON_PATH.exists():
+            self.setWindowIcon(QIcon(str(_ICON_PATH)))
         self._build_menu()
         self._build_central()
+        self._build_shortcuts()
         self._status = QStatusBar()
         self.setStatusBar(self._status)
         self._check_config()
@@ -58,6 +65,17 @@ class MainWindow(QMainWindow):
         self._dark_action.setChecked(is_system_dark())
         self._dark_action.triggered.connect(self._toggle_theme)
         view_menu.addAction(self._dark_action)
+
+        refresh_action = QAction("새로고침", self)
+        refresh_action.setShortcut(QKeySequence("F5"))
+        refresh_action.triggered.connect(self._refresh_current_tab)
+        view_menu.addAction(refresh_action)
+
+        view_menu.addSeparator()
+        log_action = QAction("실행 로그 보기…", self)
+        log_action.setShortcut(QKeySequence("Ctrl+L"))
+        log_action.triggered.connect(self._show_log)
+        view_menu.addAction(log_action)
 
         # 도움말
         help_menu = menu_bar.addMenu("도움말")
@@ -107,9 +125,29 @@ class MainWindow(QMainWindow):
         else:
             self._status.showMessage("API 연결 준비 완료")
 
+    def _build_shortcuts(self) -> None:
+        """전역 단축키 등록."""
+        from PySide6.QtGui import QShortcut
+        tab_shortcuts = [
+            ("Ctrl+1", 0),
+            ("Ctrl+2", 1),
+        ]
+        for key, idx in tab_shortcuts:
+            sc = QShortcut(QKeySequence(key), self)
+            sc.activated.connect(lambda i=idx: self._tabs.setCurrentIndex(i))
+
+    def _refresh_current_tab(self) -> None:
+        idx = self._tabs.currentIndex()
+        if idx == 0:
+            self._google_tab._load_users()
+        elif idx == 1:
+            self._adobe_tab._load_all()
+
     def _toggle_theme(self) -> None:
-        from PySide6.QtWidgets import QApplication
         apply_theme(QApplication.instance(), self._dark_action.isChecked())
+
+    def _show_log(self) -> None:
+        LogViewer(self).exec()
 
     # ── 정보 ──────────────────────────────────────────────────────
     def _show_about(self) -> None:
@@ -118,6 +156,9 @@ class MainWindow(QMainWindow):
             f"{APP_NAME} 정보",
             f"<b>{APP_NAME}</b> v{APP_VERSION}<br><br>"
             "Google Workspace + Adobe Creative Cloud 통합 관리 도구<br><br>"
+            "<b>단축키</b><br>"
+            "F5 — 새로고침 &nbsp; Ctrl+1/2 — 탭 전환<br>"
+            "Ctrl+L — 로그 보기 &nbsp; Ctrl+, — 환경설정<br><br>"
             "MIT License<br>"
             "<a href='https://github.com/progh2/aodbeaccmanager'>"
             "github.com/progh2/aodbeaccmanager</a>",
