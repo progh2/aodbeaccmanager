@@ -16,6 +16,7 @@ from PySide6.QtCore import Qt
 from config import AppConfig
 import adobe_umapi as au
 from ui.workers import Worker
+from ui.license_chart import LicenseOverview
 
 logger = logging.getLogger(__name__)
 
@@ -46,14 +47,19 @@ class AdobeTab(QWidget):
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
 
-        # 라이선스 현황 영역
+        # 라이선스 현황 영역 (도넛 차트 + 테이블)
         lic_group = QGroupBox("라이선스 현황")
         lic_layout = QVBoxLayout(lic_group)
+
+        self._lic_overview = LicenseOverview()
+        lic_layout.addWidget(self._lic_overview)
+
         self._lic_table = QTableWidget(0, len(_LIC_COLS))
         self._lic_table.setHorizontalHeaderLabels(_LIC_COLS)
         self._lic_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._lic_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._lic_table.setMaximumHeight(150)
+        self._lic_table.setMaximumHeight(120)
+        self._lic_table.setSortingEnabled(True)
         lic_layout.addWidget(self._lic_table)
         layout.addWidget(lic_group)
 
@@ -128,15 +134,17 @@ class AdobeTab(QWidget):
         self._populate_user_table(filtered)
 
     def _populate_license_table(self, licenses: list[au.LicenseInfo]) -> None:
+        self._lic_overview.update_licenses(licenses)
+
         self._lic_table.setRowCount(0)
         for lic in licenses:
             row = self._lic_table.rowCount()
             self._lic_table.insertRow(row)
-            used_ratio = lic.assigned / lic.total if lic.total else 0
-            color = "#c0392b" if used_ratio >= 0.9 else "#27ae60"
             items = [lic.product_name, str(lic.total), str(lic.assigned), str(lic.available)]
             for col, text in enumerate(items):
                 item = QTableWidgetItem(text)
+                if col in (1, 2, 3):
+                    item.setData(Qt.ItemDataRole.DisplayRole, int(text) if text.isdigit() else text)
                 if col == 3 and lic.available == 0:
                     item.setForeground(Qt.GlobalColor.red)
                 self._lic_table.setItem(row, col, item)
