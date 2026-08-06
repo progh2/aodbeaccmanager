@@ -10,9 +10,9 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
     QPushButton, QLineEdit, QLabel, QHeaderView, QMessageBox,
     QDialog, QFormLayout, QDialogButtonBox, QComboBox, QFileDialog,
-    QAbstractItemView, QMenu,
+    QAbstractItemView, QMenu, QProgressDialog,
 )
-from PySide6.QtCore import Qt, QPoint
+from PySide6.QtCore import Qt, QPoint, Signal
 from PySide6.QtGui import QColor
 
 _EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
@@ -20,7 +20,8 @@ _PW_SPECIAL = re.compile(r"[!@#$%^&*()_+\-=\[\]{};':\"\\|,.<>/?]")
 
 from config import AppConfig
 import google_admin as ga
-from ui.workers import Worker
+from ui.workers import Worker, ProgressWorker
+from ui.ou_dialog import OUDialog, OUMoveDialog
 
 logger = logging.getLogger(__name__)
 
@@ -61,11 +62,13 @@ class GoogleTab(QWidget):
         edit_btn.clicked.connect(self._edit_user)
         delete_btn = QPushButton("계정 삭제")
         delete_btn.clicked.connect(self._delete_users)
+        ou_btn = QPushButton("OU 이동")
+        ou_btn.clicked.connect(self._move_ou)
         csv_import_btn = QPushButton("CSV 가져오기")
         csv_import_btn.clicked.connect(self._import_csv)
         csv_export_btn = QPushButton("CSV 내보내기")
         csv_export_btn.clicked.connect(self._export_csv)
-        for btn in (create_btn, edit_btn, delete_btn, csv_import_btn, csv_export_btn):
+        for btn in (create_btn, edit_btn, delete_btn, ou_btn, csv_import_btn, csv_export_btn):
             toolbar.addWidget(btn)
         toolbar.addStretch()
         self._status_label = QLabel("준비")
@@ -212,6 +215,35 @@ class GoogleTab(QWidget):
         w.start()
         self._worker = w
 
+    # ── OU 이동 ───────────────────────────────────────────────────
+    def _move_ou(self) -> None:
+        emails = self._selected_emails()
+        if not emails:
+            return
+        dlg = OUMoveDialog(self._cfg, emails, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        target = dlg.target_ou()
+        if not target:
+            return
+
+        self._set_status(f"{len(emails)}명 OU 이동 중…")
+
+        def _move():
+            results = {}
+            for email in emails:
+                results[email] = ga.update_user(self._cfg, email, org_unit_path=target)
+            return results
+
+        w = Worker(_move)
+        w.finished.connect(lambda r: (
+            self._set_status(f"OU 이동 완료 ({sum(r.values())}/{len(r)})"),
+            self._load_users(),
+        ))
+        w.error.connect(self._on_error)
+        w.start()
+        self._worker = w
+
     # ── CSV 처리 ──────────────────────────────────────────────────
     def _import_csv(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "CSV 파일 선택", "", "CSV (*.csv)")
@@ -235,25 +267,43 @@ class GoogleTab(QWidget):
 
         self._set_status(f"{len(students)}개 계정 생성 중…")
 
-        def _bulk():
-            results = []
-            for s in students:
-                ou = f"/{s.get('학과', '')}/{s.get('학년', '')}학년"
-                status = ga.create_user(
-                    self._cfg,
-                    email=s.get("이메일", ""),
-                    full_name=s.get("이름", ""),
-                    temp_password=s.get("임시비밀번호", ""),
-                    org_unit_path=ou,
-                )
-                results.append({**s, "google_status": status})
-            return results
+        progress_dlg = QProgressDialog(
+            "계정 생성 중…", "취소", 0, len(students), self
+        )
+        progress_dlg.setWindowTitle("CSV 일괄 생성")
+        progress_dlg.setMinimumDuration(0)
+        progress_dlg.setValue(0)
 
-        w = Worker(_bulk)
-        w.finished.connect(self._on_bulk_done)
-        w.error.connect(self._on_error)
-        w.start()
-        self._worker = w
+        def _process(s: dict) -> dict:
+            ou = f"/{s.get('학과', '')}/{s.get('학년', '')}학년"
+            status = ga.create_user(
+                self._cfg,
+                email=s.get("이메일", ""),
+                full_name=s.get("이름", ""),
+                temp_password=s.get("임시비밀번호", ""),
+                org_unit_path=ou,
+            )
+            return {**s, "google_status": status}
+
+        pw = ProgressWorker(
+            students,
+            _process,
+            label_fn=lambda s: s.get("이메일", ""),
+        )
+        pw.progress.connect(
+            lambda cur, tot, lbl: (
+                progress_dlg.setValue(cur),
+                progress_dlg.setLabelText(f"처리 중: {lbl}  ({cur}/{tot})"),
+            )
+        )
+        pw.finished.connect(
+            lambda results: (progress_dlg.close(), self._on_bulk_done(results))
+        )
+        pw.error.connect(self._on_error)
+        progress_dlg.canceled.connect(pw.cancel)
+        pw.start()
+        self._worker = pw
+        progress_dlg.exec()
 
     def _on_bulk_done(self, results: list[dict]) -> None:
         out_path = Path(f"result_{datetime.now():%Y%m%d_%H%M%S}.csv")
