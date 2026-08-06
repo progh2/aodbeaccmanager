@@ -72,11 +72,17 @@ class AdobeTab(QWidget):
         add_btn.clicked.connect(self._add_user)
         edit_lic_btn = QPushButton("라이선스 수정")
         edit_lic_btn.clicked.connect(self._edit_license)
+        bulk_lic_btn = QPushButton("일괄 라이선스")
+        bulk_lic_btn.setToolTip("선택 사용자 일괄 라이선스 추가/제거")
+        bulk_lic_btn.clicked.connect(self._bulk_edit_license)
         remove_btn = QPushButton("사용자 제거")
         remove_btn.clicked.connect(self._remove_users)
+        csv_import_btn = QPushButton("CSV 가져오기")
+        csv_import_btn.clicked.connect(self._import_csv)
         csv_export_btn = QPushButton("CSV 내보내기")
         csv_export_btn.clicked.connect(self._export_csv)
-        for btn in (refresh_btn, add_btn, edit_lic_btn, remove_btn, csv_export_btn):
+        for btn in (refresh_btn, add_btn, edit_lic_btn, bulk_lic_btn, remove_btn,
+                    csv_import_btn, csv_export_btn):
             toolbar.addWidget(btn)
         toolbar.addStretch()
         self._status_label = QLabel("준비")
@@ -268,6 +274,128 @@ class AdobeTab(QWidget):
             f"Adobe 등록 완료\n생성: {ok}  건너뜀: {skip}  실패: {fail}",
         )
         self._load_all()
+
+    # ── CSV 가져오기 (일괄 등록) ──────────────────────────────────
+    def _import_csv(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "CSV 파일 선택", "", "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                rows = list(__import__("csv").DictReader(f))
+        except Exception as e:
+            QMessageBox.critical(self, "CSV 오류", str(e))
+            return
+
+        reply = QMessageBox.question(
+            self, "CSV 일괄 등록",
+            f"{len(rows)}명을 Adobe에 등록하시겠습니까?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        session = self._get_session()
+        progress_dlg = QProgressDialog("Adobe 등록 중…", "취소", 0, len(rows), self)
+        progress_dlg.setWindowTitle("CSV 일괄 등록")
+        progress_dlg.setMinimumDuration(0)
+        cancelled = [False]
+        results = []
+
+        def _bulk():
+            for i, row in enumerate(rows):
+                if cancelled[0]:
+                    break
+                progress_dlg.setValue(i + 1)
+                progress_dlg.setLabelText(f"등록 중: {row.get('이메일', '')}")
+                name = row.get("이름", "")
+                last = name[0] if len(name) >= 2 else name
+                first = name[1:] if len(name) >= 2 else "-"
+                status = au.add_user(
+                    self._cfg, session,
+                    email=row.get("이메일", ""),
+                    first_name=first,
+                    last_name=last,
+                    product_profile=row.get("제품프로필") or None,
+                )
+                results.append({**row, "adobe_status": status})
+            return results
+
+        w = Worker(_bulk)
+        w.finished.connect(lambda r: (progress_dlg.close(), self._on_csv_import_done(r)))
+        w.error.connect(self._on_error)
+        progress_dlg.canceled.connect(lambda: cancelled.__setitem__(0, True))
+        w.start()
+        self._worker = w
+        progress_dlg.exec()
+
+    def _on_csv_import_done(self, results: list[dict]) -> None:
+        from datetime import datetime
+        from pathlib import Path
+        out = Path(f"result_adobe_{datetime.now():%Y%m%d_%H%M%S}.csv")
+        if results:
+            import csv as _csv
+            with open(out, "w", newline="", encoding="utf-8-sig") as f:
+                writer = _csv.DictWriter(f, fieldnames=list(results[0].keys()))
+                writer.writeheader()
+                writer.writerows(results)
+        ok = sum(1 for r in results if r.get("adobe_status") == "created")
+        skip = sum(1 for r in results if r.get("adobe_status") == "skipped")
+        fail = sum(1 for r in results if r.get("adobe_status") == "failed")
+        QMessageBox.information(
+            self, "CSV 등록 완료",
+            f"생성: {ok}  건너뜀: {skip}  실패: {fail}\n결과: {out}",
+        )
+        self._load_all()
+
+    # ── 일괄 라이선스 수정 ────────────────────────────────────────
+    def _bulk_edit_license(self) -> None:
+        emails = self._selected_emails()
+        if not emails:
+            QMessageBox.information(self, "선택 없음", "라이선스를 수정할 사용자를 선택하세요.")
+            return
+        dlg = LicenseEditDialog(
+            current_profiles=[],
+            available_profiles=[lic.product_name for lic in self._licenses],
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        add_profiles, remove_profiles = dlg.get_changes()
+        if not add_profiles and not remove_profiles:
+            return
+
+        session = self._get_session()
+        progress_dlg = QProgressDialog("라이선스 수정 중…", "취소", 0, len(emails), self)
+        progress_dlg.setWindowTitle("일괄 라이선스 수정")
+        progress_dlg.setMinimumDuration(0)
+        cancelled = [False]
+
+        def _bulk():
+            results = {}
+            for i, email in enumerate(emails):
+                if cancelled[0]:
+                    break
+                progress_dlg.setValue(i + 1)
+                progress_dlg.setLabelText(f"처리 중: {email}")
+                results[email] = au.update_license(
+                    self._cfg, session, email,
+                    add_profiles=add_profiles or None,
+                    remove_profiles=remove_profiles or None,
+                )
+            return results
+
+        w = Worker(_bulk)
+        w.finished.connect(lambda r: (
+            progress_dlg.close(),
+            self._set_status(f"일괄 수정 완료 ({sum(r.values())}/{len(r)})"),
+            self._load_all(),
+        ))
+        w.error.connect(self._on_error)
+        progress_dlg.canceled.connect(lambda: cancelled.__setitem__(0, True))
+        w.start()
+        self._worker = w
+        progress_dlg.exec()
 
     # ── 사용자 추가 ───────────────────────────────────────────────
     def _add_user(self) -> None:
