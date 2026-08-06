@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt
 
-from config import AppConfig, save_config
+from config import AppConfig, save_config, export_config, import_config
 from ui.help_dialog import HelpDialog
 
 
@@ -87,7 +87,15 @@ class SettingsDialog(QDialog):
         btn_row = QHBoxLayout()
         help_btn = QPushButton("설정 도움말")
         help_btn.clicked.connect(self._open_help)
+        export_btn = QPushButton("내보내기…")
+        export_btn.setToolTip("공개 설정(도메인·프로필 등)을 JSON으로 내보내기 — Secret 제외")
+        export_btn.clicked.connect(self._export_settings)
+        import_btn = QPushButton("가져오기…")
+        import_btn.setToolTip("다른 학교 설정 파일을 불러와 병합")
+        import_btn.clicked.connect(self._import_settings)
         btn_row.addWidget(help_btn)
+        btn_row.addWidget(export_btn)
+        btn_row.addWidget(import_btn)
         btn_row.addStretch()
 
         buttons = QDialogButtonBox(
@@ -138,6 +146,38 @@ class SettingsDialog(QDialog):
 
     def get_config(self) -> AppConfig:
         return self._cfg
+
+    def _export_settings(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "설정 내보내기", "wam_settings.json", "JSON (*.json)"
+        )
+        if not path:
+            return
+        try:
+            export_config(self._cfg, Path(path))
+            QMessageBox.information(
+                self, "내보내기 완료",
+                f"저장 완료: {path}\n\n⚠ Client Secret과 서비스 계정 파일 경로는 제외되었습니다.\n가져오는 쪽에서 직접 입력해야 합니다.",
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "내보내기 실패", str(e))
+
+    def _import_settings(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "설정 가져오기", "", "JSON (*.json)"
+        )
+        if not path:
+            return
+        try:
+            merged = import_config(Path(path), self._cfg)
+            self._cfg = merged
+            self._load_values()
+            QMessageBox.information(
+                self, "가져오기 완료",
+                "설정을 불러왔습니다.\nClient Secret 등 민감 정보는 직접 입력 후 저장하세요.",
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "가져오기 실패", str(e))
 
     def _open_help(self) -> None:
         HelpDialog(self).exec()

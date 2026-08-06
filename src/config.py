@@ -162,3 +162,36 @@ def _load_from_file() -> dict[str, str]:
         return {k: v for k, v in data.items() if isinstance(v, str)}
     except Exception:
         return {}
+
+
+# ── 설정 내보내기 / 가져오기 ─────────────────────────────────────────
+
+_SAFE_FIELDS = {
+    "google_admin_email", "google_domain",
+    "adobe_client_id", "adobe_org_id",
+    "adobe_product_profile", "adobe_country_code",
+}
+_SECRET_FIELDS = {"adobe_client_secret", "google_service_account_file"}
+
+
+def export_config(cfg: AppConfig, path: Path) -> None:
+    """민감 정보(Secret, SA 파일 경로)를 제외한 설정을 JSON으로 내보내기."""
+    data = {
+        f.name: getattr(cfg, f.name)
+        for f in fields(cfg)
+        if not f.name.startswith("_") and f.name in _SAFE_FIELDS
+    }
+    data["_wam_version"] = "0.2"
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def import_config(path: Path, current_cfg: AppConfig) -> AppConfig:
+    """JSON 파일에서 공개 설정만 읽어 현재 설정에 병합한다."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw.pop("_wam_version", None)
+    kwargs = {
+        f.name: raw.get(f.name, getattr(current_cfg, f.name))
+        for f in fields(current_cfg)
+        if not f.name.startswith("_")
+    }
+    return AppConfig(**kwargs)
