@@ -4,10 +4,10 @@
 학교 Google Workspace + Adobe Creative Cloud 계정 통합 관리 PySide6 데스크톱 앱.
 
 ## 컨텍스트 앵커
-- intent: PySide6 GUI 앱 기반 구조 완성 + GitHub 이슈 단위 개발
-- changes_made: PRD, README, 코드 뼈대(src/), GitHub Actions 빌드 파이프라인
-- decisions: QThread Worker로 API 비동기 처리, OS 키체인(keyring)으로 자격증명 저장
-- next_steps: GitHub 저장소 공개 push → 마일스톤/이슈 등록 → M2(Google 탭 완성)부터 이슈 단위 개발
+- intent: 이슈 #1~#10 전체 구현 완료, v0.2 태그 준비
+- changes_made: keyring fallback(암호화 파일), 컬럼 정렬, OU 트리, CSV 진행률, Adobe 토큰 갱신, 도넛 차트, Google→Adobe 연동, QSS 테마
+- decisions: ProgressWorker로 진행률 시그널 분리, Signal로 탭 간 연동
+- next_steps: 실제 API 키로 통합 테스트 → v0.2 태그 push → GitHub Actions 빌드 확인
 
 ## 디렉토리 구조
 ```
